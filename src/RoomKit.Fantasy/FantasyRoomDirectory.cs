@@ -1,0 +1,361 @@
+using System;
+using System.Collections.Generic;
+using Fantasy;
+using Fantasy.ConfigTable;
+using Fantasy.Entitas;
+using Fantasy.Exceptions;
+using Fantasy.Network;
+using Fantasy.Tasks;
+
+namespace RoomKit.Fantasy
+{
+    /// <summary>一次成功分配的结果：客户端直连 Room Scene 所需的全部信息。</summary>
+    public sealed class RoomAllocation
+    {
+        public string RoomId { get; set; } = string.Empty;
+
+        public string Host { get; set; } = string.Empty;
+
+        public int Port { get; set; }
+
+        public RoomProtocol Protocol { get; set; }
+
+        public RoomSyncMode SyncMode { get; set; }
+
+        public int TickMs { get; set; }
+
+        /// <summary>与申请时 playerIds 顺序一一对应的票据。</summary>
+        public string[] Tickets { get; set; } = Array.Empty<string>();
+    }
+
+    /// <summary>AllocateAsync 的结果：Ok=false 时 ErrorCode/Message 说明原因。</summary>
+    public sealed class RoomAllocationResult
+    {
+        public bool Ok { get; set; }
+
+        public uint ErrorCode { get; set; }
+
+        public string Message { get; set; } = string.Empty;
+
+        public RoomAllocation? Allocation { get; set; }
+
+        public static RoomAllocationResult Fail(uint errorCode, string message)
+        {
+            return new RoomAllocationResult { Ok = false, ErrorCode = errorCode, Message = message };
+        }
+
+        public static RoomAllocationResult Success(RoomAllocation allocation)
+        {
+            return new RoomAllocationResult { Ok = true, ErrorCode = 0, Allocation = allocation };
+        }
+    }
+
+    /// <summary>房间结束通知（Game 侧业务可订阅它做结算等）。</summary>
+    public sealed class RoomClosedEvent
+    {
+        public string RoomId { get; set; } = string.Empty;
+
+        public RoomEndReason Reason { get; set; }
+
+        public byte[]? ResultPayload { get; set; }
+    }
+
+    /// <summary>
+    /// Game Scene 上的分房目录（Scene 组件，Entity）：
+    /// - 启动时把 Fantasy.jsonc 里的 Room Scene 登记成槽位（状态同步一 Scene 1 槽；帧同步一 Scene N 槽）；
+    /// - AllocateAsync：选空槽 → 调 Room Scene 开局 → 签发每人一张票据 → 返回地址+票据；
+    /// - 收到 Room 回推的 R2G_RoomClosedRequest 时回收槽位并触发 RoomClosed 事件。
+    /// 所有方法在 Game Scene 线程上调用，不加锁。
+    /// </summary>
+    public sealed class FantasyRoomDirectory : Entity
+    {
+        private readonly RoomDirectory _directory = new RoomDirectory();
+        private Scene _gameScene = null!;
+        private RoomTicketCodec _tickets = null!;
+        private long _ticketTtlMs = 300_000;
+        private long _reserveTtlMs = 10_000;
+        private bool _initialized;
+
+        public bool IsInitialized => _initialized;
+
+        public RoomDirectory Directory => _directory;
+
+        /// <summary>房间结束（R2G_RoomClosedRequest）时在 Game Scene 线程触发。</summary>
+        public event Action<FantasyRoomDirectory, RoomClosedEvent>? RoomClosed;
+
+        /// <param name="gameScene">所属 Game Scene。</param>
+        /// <param name="tickets">与 Room Scene 共享密钥的票据编解码器。</param>
+        /// <param name="ticketTtlMs">票据有效期（毫秒），默认 300 秒。</param>
+        /// <param name="reserveTtlMs">槽位 Reserved 保留超时（毫秒），默认 10 秒。</param>
+        public void Initialize(Scene gameScene, RoomTicketCodec tickets, long ticketTtlMs = 300_000, long reserveTtlMs = 10_000)
+        {
+            if (_initialized) throw new InvalidOperationException("FantasyRoomDirectory 已经初始化");
+            if (gameScene == null) throw new ArgumentNullException(nameof(gameScene));
+            if (tickets == null) throw new ArgumentNullException(nameof(tickets));
+            if (ticketTtlMs <= 0) throw new ArgumentOutOfRangeException(nameof(ticketTtlMs));
+            if (reserveTtlMs <= 0) throw new ArgumentOutOfRangeException(nameof(reserveTtlMs));
+
+            _gameScene = gameScene;
+            _tickets = tickets;
+            _ticketTtlMs = ticketTtlMs;
+            _reserveTtlMs = reserveTtlMs;
+            _initialized = true;
+        }
+
+        /// <summary>
+        /// 把一个 Room Scene 登记成槽位：
+        /// 状态同步（一 Scene 一局）capacity 传 1；帧同步（一 Scene 多局）按单 Scene 压测上限传 N。
+        /// </summary>
+        public void RegisterScene(SceneConfig scene, RoomSyncMode mode, int capacity = 1)
+        {
+            EnsureInitialized();
+            if (scene == null) throw new ArgumentNullException(nameof(scene));
+            if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+            if (scene.OuterPort <= 0) throw new ArgumentException("Scene 没有配置 outer.port: id=" + scene.Id, nameof(scene));
+
+            var protocol = ParseProtocol(scene.NetworkProtocol, scene.Id);
+            var process = Config.Server.GetProcess(scene.ProcessConfigId);
+            var machine = Config.Server.GetMachine(process.MachineId);
+            if (string.IsNullOrEmpty(machine.OuterIP)) throw new InvalidOperationException("机器没有配置 outerIP: machine=" + machine.Id);
+
+            for (var i = 0; i < capacity; i++)
+            {
+                _directory.AddSlot(new RoomSlot
+                {
+                    SlotId = capacity == 1 ? scene.Id.ToString() : scene.Id + ":" + i,
+                    SceneType = scene.SceneType,
+                    SceneId = scene.Id,
+                    Host = machine.OuterIP,
+                    Port = scene.OuterPort,
+                    Protocol = protocol,
+                    SyncMode = mode,
+                });
+            }
+        }
+
+        /// <summary>按 Scene type 把所有配了 outer 的 Scene 登记成槽位。</summary>
+        public void RegisterScenes(string sceneType, RoomSyncMode mode, int capacityPerScene = 1)
+        {
+            EnsureInitialized();
+            Guard(sceneType);
+            var scenes = Config.Server.GetSceneBySceneType(sceneType);
+            if (scenes == null) return;
+            for (var i = 0; i < scenes.Count; i++) RegisterScene(scenes[i], mode, capacityPerScene);
+        }
+
+        /// <summary>
+        /// 分配一局：选空槽 → Room Scene 开局 → 签发每人一张票据。
+        /// 失败时槽位会被释放（Scene 断开则整体 Faulted），不会泄漏。
+        /// </summary>
+        public async FTask<RoomAllocationResult> AllocateAsync(
+            RoomSyncMode mode,
+            string roomId,
+            IReadOnlyList<long> playerIds,
+            long seed,
+            int tickMs = 50,
+            byte[]? startPayload = null,
+            int maxPlayers = 0,
+            long nowMs = 0)
+        {
+            EnsureInitialized();
+            if (string.IsNullOrEmpty(roomId)) return RoomAllocationResult.Fail(RoomErrorCode.InvalidRequest, "RoomId 不能为空");
+            if (playerIds == null || playerIds.Count == 0) return RoomAllocationResult.Fail(RoomErrorCode.InvalidRequest, "playerIds 不能为空");
+            if (tickMs <= 0) tickMs = 50;
+
+            var now = nowMs > 0 ? nowMs : Environment.TickCount64;
+            _directory.ReclaimExpired(now);
+
+            if (!_directory.TryAcquire(mode, roomId, now, _reserveTtlMs, out var lease))
+            {
+                return RoomAllocationResult.Fail(RoomErrorCode.NoCapacity, "没有空闲房间槽位");
+            }
+
+            SceneConfig sceneConfig;
+            try
+            {
+                sceneConfig = Config.Server.GetScene(lease.SceneId);
+            }
+            catch (Exception)
+            {
+                _directory.Release(roomId, now, out _);
+                return RoomAllocationResult.Fail(RoomErrorCode.SceneUnreachable, "取 Scene 配置失败");
+            }
+
+            var request = new G2R_CreateRoomRequest
+            {
+                RoomId = roomId,
+                SyncMode = (int)mode,
+                TickMs = tickMs,
+                Seed = seed,
+                StartPayload = startPayload,
+                MaxPlayers = maxPlayers > 0 ? maxPlayers : playerIds.Count,
+                FromSceneId = (int)_gameScene.SceneConfigId,
+            };
+            for (var i = 0; i < playerIds.Count; i++) request.PlayerIds.Add(playerIds[i]);
+
+            IPeerResponse result;
+            try
+            {
+                result = await _gameScene.PeerMessenger.Call(sceneConfig.PeerId, request);
+            }
+            catch (PeerDisconnectedException e)
+            {
+                _directory.MarkSceneFaulted(lease.SceneId, now);
+                Log.Warning($"[RoomKit] 分配房间失败（Room Scene 断开）room={roomId} scene={lease.SceneId}: {e.Message}");
+                return RoomAllocationResult.Fail(RoomErrorCode.SceneUnreachable, "房间服务不可用");
+            }
+            catch (TimeoutException e)
+            {
+                _directory.Release(roomId, now, out _);
+                Log.Warning($"[RoomKit] 分配房间超时 room={roomId} scene={lease.SceneId}: {e.Message}");
+                return RoomAllocationResult.Fail(RoomErrorCode.SceneUnreachable, "房间服务超时");
+            }
+            catch (Exception e)
+            {
+                _directory.Release(roomId, now, out _);
+                Log.Warning($"[RoomKit] 分配房间异常 room={roomId} scene={lease.SceneId}: {e.Message}");
+                return RoomAllocationResult.Fail(RoomErrorCode.SceneUnreachable, "房间服务异常");
+            }
+
+            var errorCode = result.ErrorCode;
+            var ok = errorCode == 0 && result is R2G_CreateRoomResponse;
+            if (result is IDisposable disposable) disposable.Dispose();
+
+            if (!ok)
+            {
+                _directory.Release(roomId, now, out _);
+                var code = errorCode != 0 ? errorCode : RoomErrorCode.SceneUnreachable;
+                Log.Warning($"[RoomKit] Room Scene 拒绝开局 room={roomId} scene={lease.SceneId} code={code}");
+                return RoomAllocationResult.Fail(code, "房间开局失败");
+            }
+
+            _directory.Confirm(roomId, now);
+
+            var tickets = new string[playerIds.Count];
+            for (var i = 0; i < playerIds.Count; i++)
+            {
+                tickets[i] = _tickets.Issue(new RoomTicketClaims
+                {
+                    RoomId = roomId,
+                    PlayerId = playerIds[i],
+                    Seat = i,
+                    SceneType = lease.SceneType,
+                    SceneId = lease.SceneId,
+                    SyncMode = mode,
+                }, _ticketTtlMs);
+            }
+
+            return RoomAllocationResult.Success(new RoomAllocation
+            {
+                RoomId = roomId,
+                Host = lease.Host,
+                Port = lease.Port,
+                Protocol = lease.Protocol,
+                SyncMode = mode,
+                TickMs = tickMs,
+                Tickets = tickets,
+            });
+        }
+
+        /// <summary>Room 侧回推房间结束：回收槽位并触发 RoomClosed 事件。</summary>
+        public void HandleRoomClosed(string roomId, RoomEndReason reason, byte[]? resultPayload)
+        {
+            if (!_initialized || string.IsNullOrEmpty(roomId)) return;
+            var now = Environment.TickCount64;
+            var released = _directory.Release(roomId, now, out _);
+            if (!released)
+            {
+                Log.Warning($"[RoomKit] 收到未知/已回收房间的结束通知 room={roomId}");
+            }
+
+            RoomClosed?.Invoke(this, new RoomClosedEvent
+            {
+                RoomId = roomId,
+                Reason = reason,
+                ResultPayload = resultPayload,
+            });
+        }
+
+        /// <summary>主动请求 Room Scene 关闭房间（排空 / 运维）。</summary>
+        public async FTask<uint> CloseRoomAsync(string roomId, RoomEndReason reason = RoomEndReason.ClosedByServer)
+        {
+            EnsureInitialized();
+            if (string.IsNullOrEmpty(roomId)) return RoomErrorCode.InvalidRequest;
+            if (!_directory.TryGetByRoomId(roomId, out var slot) || slot == null) return RoomErrorCode.RoomNotFound;
+
+            SceneConfig sceneConfig;
+            try
+            {
+                sceneConfig = Config.Server.GetScene(slot.SceneId);
+            }
+            catch (Exception)
+            {
+                return RoomErrorCode.SceneUnreachable;
+            }
+
+            try
+            {
+                var request = new G2R_CloseRoomRequest { RoomId = roomId, Reason = (int)reason };
+                var result = await _gameScene.PeerMessenger.Call(sceneConfig.PeerId, request);
+                var code = result.ErrorCode;
+                if (result is IDisposable disposable) disposable.Dispose();
+                return code;
+            }
+            catch (PeerDisconnectedException)
+            {
+                _directory.MarkSceneFaulted(slot.SceneId, Environment.TickCount64);
+                return RoomErrorCode.SceneUnreachable;
+            }
+            catch (TimeoutException)
+            {
+                return RoomErrorCode.SceneUnreachable;
+            }
+            catch (Exception)
+            {
+                return RoomErrorCode.SceneUnreachable;
+            }
+        }
+
+        /// <summary>回收超时的 Reserved 槽位，返回回收数量（可定时调用）。</summary>
+        public int SweepExpired()
+        {
+            if (!_initialized) return 0;
+            return _directory.ReclaimExpired(Environment.TickCount64);
+        }
+
+        /// <summary>手动回收某个 RoomId 的槽位（异常兜底/运维）。</summary>
+        public bool ReleaseRoom(string roomId)
+        {
+            if (!_initialized || string.IsNullOrEmpty(roomId)) return false;
+            return _directory.Release(roomId, Environment.TickCount64, out _);
+        }
+
+        /// <summary>把某个 Faulted 的 Scene 恢复成可用。</summary>
+        public int RecoverScene(uint sceneId)
+        {
+            if (!_initialized) return 0;
+            return _directory.RecoverScene(sceneId, Environment.TickCount64);
+        }
+
+        private void EnsureInitialized()
+        {
+            if (!_initialized) throw new InvalidOperationException("FantasyRoomDirectory 尚未 Initialize");
+        }
+
+        private static void Guard(string value)
+        {
+            if (string.IsNullOrEmpty(value)) throw new ArgumentException("sceneType 不能为空");
+        }
+
+        private static RoomProtocol ParseProtocol(string? outerProtocol, uint sceneId)
+        {
+            switch (outerProtocol)
+            {
+                case "TCP": return RoomProtocol.Tcp;
+                case "KCP": return RoomProtocol.Kcp;
+                case "WebSocket": return RoomProtocol.WebSocket;
+                default: throw new ArgumentException("不支持的 outer.protocol: " + outerProtocol + " (sceneId=" + sceneId + ")");
+            }
+        }
+    }
+}

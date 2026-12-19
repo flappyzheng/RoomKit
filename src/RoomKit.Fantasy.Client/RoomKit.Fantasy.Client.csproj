@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Fantasy-Next .NET 客户端胶水层（客户端直连 Room Scene，形态 B）：
+    Session.Connect → C2R_JoinRoomRequest 验票 → 把 Session 字节帧桥接为 NetSync INetTransport。
+    Protocol/Client 下是用 Fantasy 官方 ProtocolExport 生成的外网协议客户端代码。
+    Unity 侧（com.fantasy.next.unity）使用同一套 Fantasy.Session API，可参考本工程源码移植。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>RoomKit.Fantasy.Client</AssemblyName>
+    <RootNamespace>RoomKit.Fantasy.Client</RootNamespace>
+    <DefineConstants>$(DefineConstants);FANTASY</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- NetSync 仓库位置：默认 git submodule external/NetSync；可 -p:NetSyncRoot=... 覆盖 -->
+    <NetSyncRoot Condition="'$(NetSyncRoot)' == ''">$(MSBuildThisFileDirectory)..\..\external\NetSync</NetSyncRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Fantasy-Next.DotNet" Version="1.0.5" />
+    <ProjectReference Include="..\RoomKit.Core\RoomKit.Core.csproj" />
+    <ProjectReference Include="$(NetSyncRoot)\Server~\NetSync.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>RoomKit.Demo.Client</AssemblyName>
+    <RootNamespace>RoomKit.Demo.Client</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <NetSyncRoot Condition="'$(NetSyncRoot)' == ''">$(MSBuildThisFileDirectory)..\..\external\NetSync</NetSyncRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RoomKit.Fantasy.Client\RoomKit.Fantasy.Client.csproj" />
+    <ProjectReference Include="$(NetSyncRoot)\Server~\NetSync.Core.csproj" />
+  </ItemGroup>
+</Project>

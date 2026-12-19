@@ -1,0 +1,3 @@
+[submodule "external/NetSync"]
+	path = external/NetSync
+	url = https://github.com/flappyzheng/Net-Sync.git

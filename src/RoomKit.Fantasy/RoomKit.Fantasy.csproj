@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Fantasy-Next 服务端胶水层：
+    - 把 Fantasy Session 的字节帧桥接到 NetSync（经 RoomKit.Core 的 ChannelNetTransport）；
+    - FantasyRoomHost：挂在 Room Scene 上，管理 1..N 局 NetWorld 与 Tick；
+    - FantasyRoomDirectory：挂在 Game Scene 上，维护槽位、分配地址/票据、回收槽位；
+    - Protocol/Server 下是用 Fantasy 官方 ProtocolExport 生成的协议代码。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>RoomKit.Fantasy</AssemblyName>
+    <RootNamespace>RoomKit.Fantasy</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- NetSync 仓库位置：默认 git submodule external/NetSync；可 -p:NetSyncRoot=... 覆盖 -->
+    <NetSyncRoot Condition="'$(NetSyncRoot)' == ''">$(MSBuildThisFileDirectory)..\..\external\NetSync</NetSyncRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Fantasy-Next.Server" Version="1.0.5" />
+    <ProjectReference Include="..\RoomKit.Core\RoomKit.Core.csproj" />
+    <ProjectReference Include="$(NetSyncRoot)\Server~\NetSync.Core.csproj" />
+  </ItemGroup>
+</Project>

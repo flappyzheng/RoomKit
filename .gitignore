@@ -1,0 +1,17 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.idea/
+TestResults/
+*.binlog
+
+# generated protocol cache? 需要入库（Outer.Cache / Inner.Cache 已显式保留）
+!proto/Outer/Outer.Cache
+!proto/Inner/Inner.Cache
+
+# Runtime
+*.log
+demo-ticket.txt

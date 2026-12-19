@@ -1,0 +1,50 @@
+option (NetworkProtocol) = "Game,Room";
+
+// Game（分房中心）↔ Room Scene 之间的内网协议。
+// 约定：分房/管理 Scene 的 type 为 "Game"，房间 Scene 的 type 为 "Room"。
+// 其他项目若使用不同的 Scene type，改第一行的 option 后重新导出即可。
+
+// Game → Room Scene：开局一局
+message G2R_CreateRoomRequest // IPeerRequest,R2G_CreateRoomResponse
+{
+	string RoomId = 1;
+	// RoomKit.RoomSyncMode：0 = StateSync，1 = FrameSync
+	int32 SyncMode = 2;
+	int32 TickMs = 3;
+	int64 Seed = 4;
+	// 业务自定义的开局载荷（原样透传给 IRoomGameFactory.Create）
+	bytes StartPayload = 5;
+	int32 MaxPlayers = 6;
+	repeated int64 PlayerIds = 7;
+	// 发起方 Game Scene 的 SceneConfigId，房间结束时按它回推 R2G_RoomClosedRequest
+	int32 FromSceneId = 8;
+}
+
+message R2G_CreateRoomResponse // IPeerResponse
+{
+}
+
+// Room Scene → Game：房间结束，Game 回收槽位（同时可触发业务结算事件）
+message R2G_RoomClosedRequest // IPeerRequest,G2R_RoomClosedResponse
+{
+	string RoomId = 1;
+	// RoomKit.RoomEndReason
+	int32 Reason = 2;
+	// 业务自定义的结算/结束载荷（原样透传）
+	bytes ResultPayload = 3;
+}
+
+message G2R_RoomClosedResponse // IPeerResponse
+{
+}
+
+// Game → Room Scene：强制关闭房间（排空 / 异常回收）
+message G2R_CloseRoomRequest // IPeerRequest,R2G_CloseRoomResponse
+{
+	string RoomId = 1;
+	int32 Reason = 2;
+}
+
+message R2G_CloseRoomResponse // IPeerResponse
+{
+}

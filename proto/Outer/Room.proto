@@ -1,0 +1,42 @@
+option (NetworkProtocol) = "Room";
+
+// Room 场景的对外协议：客户端直连 Room Scene 的 outer 端口（形态 B），
+// 不经过 Gate 转发。约定 Scene type 固定为 "Room"。
+//
+// 一条连接的生命周期：
+//   1. 客户端连接 Room Scene（TCP / KCP / WebSocket，与 Scene 的 outer 配置一致）
+//   2. 第一条业务消息：C2R_JoinRoomRequest（带 Game 签发的票据）
+//   3. 验票通过后，后续所有聊天/同步帧都包在 C2R_RoomFrame / R2C_RoomFrame 的 Payload 里，
+//      Payload 内容对框架层是不透明的 NetSync 帧字节
+//   4. 房间结束时服务端下发 R2C_RoomClosed，客户端自行断开
+
+// 客户端 → 服务端：进房验票。必须是从 Game 申请到的合法票据。
+message C2R_JoinRoomRequest // IRequest,R2C_JoinRoomResponse
+{
+	string Ticket = 1;
+}
+
+message R2C_JoinRoomResponse // IResponse
+{
+	// 房间推荐的逻辑 tick（毫秒），客户端可据此驱动 NetSync Tick
+	int32 TickMs = 1;
+}
+
+// 客户端 → 服务端：一条 NetSync 帧（框架层视为不透明字节）
+message C2R_RoomFrame // IMessage
+{
+	bytes Payload = 1;
+}
+
+// 服务端 → 客户端：一条 NetSync 帧
+message R2C_RoomFrame // IMessage
+{
+	bytes Payload = 1;
+}
+
+// 服务端 → 客户端：房间结束/被关闭通知
+// Reason 取值见 RoomKit.RoomEndReason
+message R2C_RoomClosed // IMessage
+{
+	int32 Reason = 1;
+}

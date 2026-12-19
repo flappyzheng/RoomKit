@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    框架无关的房间核心（netstandard2.1 / C# 9）：
+    票据、槽位目录、字节通道 ↔ NetSync INetTransport 适配、RoomRuntime。
+    禁止引用 Fantasy.* / UnityEngine。
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>RoomKit.Core</AssemblyName>
+    <RootNamespace>RoomKit</RootNamespace>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- NetSync 仓库位置：默认 git submodule external/NetSync；可 -p:NetSyncRoot=... 覆盖 -->
+    <NetSyncRoot Condition="'$(NetSyncRoot)' == ''">$(MSBuildThisFileDirectory)..\..\external\NetSync</NetSyncRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(NetSyncRoot)\Server~\NetSync.Core.csproj" />
+  </ItemGroup>
+</Project>

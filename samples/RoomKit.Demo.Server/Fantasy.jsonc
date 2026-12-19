@@ -1,0 +1,40 @@
+{
+  // RoomKit 演示服务端：单机单进程，一个 Room Scene（直连 outer TCP 39201）+ 一个 Game Scene（分房中心）。
+  // 场景 startupOrder 让 Room 先创建，Game 的 SceneLifecycle 里再调 AllocateAsync 开局。
+  "worlds": [
+    { "id": 1, "name": "Demo" }
+  ],
+  "machines": [
+    {
+      "id": 1,
+      "outerIP": "127.0.0.1",
+      "outerBindIP": "127.0.0.1",
+      "innerBindIP": "127.0.0.1",
+      "processes": [
+        {
+          "id": 1,
+          "scenes": [
+            {
+              "id": 1,
+              "world": 1,
+              "type": "Room",
+              "startupOrder": 1,
+              "innerPort": 39101,
+              "outer": { "protocol": "TCP", "port": 39201 }
+            },
+            {
+              "id": 2,
+              "world": 1,
+              "type": "Game",
+              "startupOrder": 2,
+              "innerPort": 39102
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "session": {
+    "idleTimeout": 60000
+  }
+}
