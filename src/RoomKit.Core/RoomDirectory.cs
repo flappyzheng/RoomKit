@@ -161,6 +161,36 @@ namespace RoomKit
             return false;
         }
 
+        /// <summary>按指定 SlotId 取空闲槽位置为 Reserved（大厅按房间维度精确分配时使用）。</summary>
+        public bool TryAcquireSlot(string slotId, string roomId, long nowMs, long reserveTtlMs, out RoomLease lease)
+        {
+            lease = null!;
+            Guard.NotEmpty(slotId, nameof(slotId));
+            Guard.NotEmpty(roomId, nameof(roomId));
+            if (reserveTtlMs <= 0) throw new ArgumentOutOfRangeException(nameof(reserveTtlMs));
+            if (_byRoomId.ContainsKey(roomId)) return false;
+            if (!_bySlotId.TryGetValue(slotId, out var slot)) return false;
+            if (slot.State != RoomSlotState.Idle) return false;
+
+            slot.State = RoomSlotState.Reserved;
+            slot.CurrentRoomId = roomId;
+            slot.ReservedUntilMs = nowMs + reserveTtlMs;
+            slot.ChangedAtMs = nowMs;
+            _byRoomId[roomId] = slot;
+            lease = ToLease(slot);
+            return true;
+        }
+
+        /// <summary>移除槽位（战斗服下线时）。仍占用时先断开 RoomId 映射。</summary>
+        public bool RemoveSlot(string slotId)
+        {
+            if (string.IsNullOrEmpty(slotId) || !_bySlotId.TryGetValue(slotId, out var slot)) return false;
+            if (!string.IsNullOrEmpty(slot.CurrentRoomId)) _byRoomId.Remove(slot.CurrentRoomId);
+            _bySlotId.Remove(slotId);
+            _slots.Remove(slot);
+            return true;
+        }
+
         /// <summary>Room Scene 确认开局成功：Reserved → Occupied。</summary>
         public bool Confirm(string roomId, long nowMs)
         {
