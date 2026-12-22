@@ -194,6 +194,99 @@ namespace Fantasy
 
     [MemoryPackable]
     [NetworkProtocol("Game,Room")]
+    public sealed partial class R2G_RoomSceneHeartbeatRequest : IPeerRequest
+    {
+        [MemoryPackIgnore]
+        public bool IsRented { get; set; }
+
+        [MemoryPackIgnore]
+        public bool AutoReturn { get; private set; } = true;
+
+        [MemoryPackIgnore]
+        public G2R_RoomSceneHeartbeatResponse ResponseType { get; set; }
+
+        public static R2G_RoomSceneHeartbeatRequest Create(bool autoReturn = true)
+        {
+            var message = ObjectPool<R2G_RoomSceneHeartbeatRequest>.Rent();
+            message.AutoReturn = autoReturn;
+            return message;
+        }
+
+        public uint OpCode()
+        {
+            return InnerOpcode.R2G_RoomSceneHeartbeatRequest;
+        }
+
+        public void Dispose()
+        {
+            if (!IsRented)
+            {
+                return;
+            }
+
+            ResponseType = default;
+            SceneId = default;
+            SceneType = default;
+            SyncMode = default;
+            Capacity = default;
+            ActiveRooms = default;
+            Version = default;
+            AutoReturn = true;
+            ObjectPool<R2G_RoomSceneHeartbeatRequest>.Return(this);
+        }
+
+        public uint SceneId { get; set; }
+
+        public string SceneType { get; set; }
+
+        public int SyncMode { get; set; }
+
+        public int Capacity { get; set; }
+
+        public int ActiveRooms { get; set; }
+
+        public string Version { get; set; }
+    }
+
+    [MemoryPackable]
+    [NetworkProtocol("Game,Room")]
+    public sealed partial class G2R_RoomSceneHeartbeatResponse : IPeerResponse
+    {
+        [MemoryPackIgnore]
+        public bool IsRented { get; set; }
+
+        [MemoryPackIgnore]
+        public bool AutoReturn { get; private set; } = true;
+
+        public static G2R_RoomSceneHeartbeatResponse Create(bool autoReturn = true)
+        {
+            var message = ObjectPool<G2R_RoomSceneHeartbeatResponse>.Rent();
+            message.AutoReturn = autoReturn;
+            return message;
+        }
+
+        public uint OpCode()
+        {
+            return InnerOpcode.G2R_RoomSceneHeartbeatResponse;
+        }
+
+        public void Dispose()
+        {
+            if (!IsRented)
+            {
+                return;
+            }
+
+            ErrorCode = 0;
+            AutoReturn = true;
+            ObjectPool<G2R_RoomSceneHeartbeatResponse>.Return(this);
+        }
+
+        public uint ErrorCode { get; set; }
+    }
+
+    [MemoryPackable]
+    [NetworkProtocol("Game,Room")]
     public sealed partial class G2R_CloseRoomRequest : IPeerRequest
     {
         [MemoryPackIgnore]

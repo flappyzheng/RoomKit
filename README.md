@@ -228,7 +228,10 @@ var a = result.Allocation!;
 
 `AllocateAsync` 内部流程：选空槽（Reserved，带超时）→ `PeerMessenger.Call(G2R_CreateRoomRequest)` → 成功则 Occupied 并签发每人一张票据；失败自动释放/标记 Faulted，不泄漏槽位。
 
-可定时调 `directory.SweepExpired()` 回收超时的 Reserved 槽位；`directory.CloseRoomAsync(roomId)` 主动关房；`directory.RecoverScene(sceneId)` 恢复被标记 Faulted 的 Scene。
+**动态容量 / 健康治理（P3）**：
+- Game 侧 `Initialize(..., sceneLeaseTtlMs = 10_000, sweepIntervalMs = 1_000)` 会自动起巡检定时器：回收超时 Reserved 槽位；Room Scene 心跳超时则自动把该 Scene 全部槽位置为 `Faulted` 并触发 `SceneFaulted` 事件；
+- Room Scene 启动后由 `FantasyRoomHost` 自动向 `Game Scene`（默认 type=`Game`）发送 `R2G_RoomSceneHeartbeatRequest` 注册/续约；Game 侧即使没有手工 `RegisterScenes`，也会按首次心跳的容量摘要自动补槽位；心跳恢复后自动 `RecoverScene` 并触发 `SceneOnline`；
+- 心跳上报的容量/模式/地址与现有槽位不一致时会重建该 Scene 槽位（协议升级/扩容场景）；手工 `SweepExpired()` / `RecoverScene(sceneId)` / `CloseRoomAsync(roomId)` 仍保留用于运维与兜底。
 
 ### 4.5 Room Scene：挂 `FantasyRoomHost`
 
@@ -245,8 +248,12 @@ public sealed class MyRoomSceneLifecycle : SceneLifecycle
             scene,
             new MyRoomGameFactory(),   // IRoomGameFactory
             ticketCodec,               // 与 Game 相同的密钥
-            maxRooms: 1,               // 状态同步一 Scene 一局；帧同步传 N
-            tickGranularityMs: 10);
+            maxRooms: 1,               // 状态同步一 Scene 一局；帧同步传 N（同时用于心跳容量上报）
+            tickGranularityMs: 10,
+            syncMode: RoomSyncMode.StateSync,
+            gameSceneType: "Game",     // 向哪种 Scene type 上报心跳
+            heartbeatIntervalMs: 3000, // 默认 3 秒；Game 默认租约 10 秒 → 断线 15 秒内自动 Faulted
+            version: "1.0.0");         // 可选：业务版本/构建串
         await FTask.CompletedTask;
     }
 
@@ -354,7 +361,7 @@ dotnet run --project samples/RoomKit.Demo.Client -c Release
 - **线程模型**：RoomKit 所有回调都在所属 Scene 线程执行。Room Scene 用 `Scene.TimerScheduler.RepeatedTimer(tickGranularityMs, ...)` 驱动 Tick，`delta` 按真实时间计算（最大 250ms 防跳变）；RoomRuntime 先调用业务 `OnRoomTick`，再调用 `NetWorld.Tick`。
 - **单机起步**：可把 Gate/Game 与 Room 放在同一台机器的不同进程（`Fantasy.jsonc` 多 process + `-m Release -p N` 或 `-g <startupGroup>`），故障/GC 隔离更好。
 - **槽位与扩容**：Scene 数量 = 并发上限（状态同步）或 上限 × N（帧同步）；满员返回 `NoCapacity`，可由业务决定排队或降级为客户端本地 AI 单机（`StartLocal`，不占服务器资源）。扩容是加 Scene/进程/机器 + 重新发布配置；接 `SceneDiscoveryLifecycle` 后可动态感知上下线。
-- **灾难回收**：Room Scene 断开时 `AllocateAsync` 捕获 `PeerDisconnectedException` 并将该 Scene 全部槽位 `MarkSceneFaulted`；Room 正常结束回推 `R2G_RoomClosedRequest` 回收槽位；预留超时由 `ReclaimExpired` 兜底。
+- **灾难回收**：Room Scene 断开时 `AllocateAsync` 捕获 `PeerDisconnectedException` 并将该 Scene 全部槽位 `MarkSceneFaulted`；Room 正常结束回推 `R2G_RoomClosedRequest` 回收槽位；预留超时由 `ReclaimExpired` 兜底。Room Scene 进程被强杀时，Game 侧心跳租约默认 10 秒超时（`sceneLeaseTtlMs`），巡检自动把槽位置为 `Faulted` 并触发 `SceneFaulted`；Room 重启后心跳自动恢复槽位并触发 `SceneOnline`，Game 无需重启。
 - **票据安全**：HMAC-SHA256，含 RoomId / PlayerId / Seat / SceneType / SceneId / SyncMode / 过期时间；Room Scene 本地验签不回问 Game；校验目标 Scene 防止跨 Scene 盗用。
 - **消息大小**：Fantasy 默认单消息上限约 1MB，NetSync 单帧通常远小于此；NetSync 的 NetList/大数组会整包下发，需业务自行控制。
 
@@ -363,7 +370,7 @@ dotnet run --project samples/RoomKit.Demo.Client -c Release
 - 仅约定 `Room` / `Game` 两个 Scene type（可改 proto 重新导出适配）；未实现运行时动态创建 Scene（受 Fantasy 限制）。
 - 未提供 Unity UPM 包（`FantasyRoomClient` 可参考移植；协议客户端生成码已包含）。
 - 断线重连：目前断线会从房间移除玩家（允许带新票据重新 Join）；完整的**对局中断线重连/追帧**需业务结合 NetSync 重连/快照机制实现。
-- 未实现 Room Scene → Game 的心跳/健康巡检（依赖 PeerMessenger 断连检测 + `SweepExpired`）；高可用场景可后续加。
+- Room Scene 心跳/健康巡检已实现（租约表 + 自动 Faulted/Recovered + 动态槽位）；多 Game 中心/跨机房仲裁仍未实现，单 Game 内租约治理已覆盖。
 - 帧同步服务端只做通用 NetSync 传输/帧通道承载与房间管理；重放校验/防作弊裁决建议放独立校验 Scene 或离线队列，不要在帧同步 Room Scene 线程上做重活。
 - 授权代码生成（NetSync 源生成器零反射路径）在业务层引用 NetSync 源生成器即可，RoomKit 不限制业务是否 `partial`。
 

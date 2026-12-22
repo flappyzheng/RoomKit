@@ -84,6 +84,26 @@ namespace RoomKit.Fantasy
         }
     }
 
+    /// <summary>Room → Game：Room Scene 启动注册 / 周期心跳，Game 维护租约与动态槽位。</summary>
+    [Message]
+    public sealed class R2G_RoomSceneHeartbeatRequestHandler : PeerRPC<Scene, R2G_RoomSceneHeartbeatRequest, G2R_RoomSceneHeartbeatResponse>
+    {
+        protected override async FTask Run(Scene scene, R2G_RoomSceneHeartbeatRequest request, G2R_RoomSceneHeartbeatResponse response, Action reply)
+        {
+            var directory = scene.GetComponent<FantasyRoomDirectory>();
+            response.ErrorCode = directory == null
+                ? RoomErrorCode.RoomUnavailable
+                : directory.HandleSceneHeartbeat(
+                    request.SceneId,
+                    request.SceneType,
+                    (RoomSyncMode)request.SyncMode,
+                    request.Capacity,
+                    request.ActiveRooms,
+                    request.Version);
+            await FTask.CompletedTask;
+        }
+    }
+
     /// <summary>Room → Game：房间结束，回收槽位（注册到所有 Scene，按所在 Scene 上的 FantasyRoomDirectory 处理）。</summary>
     [Message]
     public sealed class R2G_RoomClosedRequestHandler : PeerRPC<Scene, R2G_RoomClosedRequest, G2R_RoomClosedResponse>

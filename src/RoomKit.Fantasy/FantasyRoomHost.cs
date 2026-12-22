@@ -54,6 +54,12 @@ namespace RoomKit.Fantasy
         private IRoomGameFactory _factory = null!;
         private RoomTicketCodec _tickets = null!;
         private long _timerId;
+        private long _heartbeatTimerId;
+        private int _heartbeatIntervalMs = 3000;
+        private RoomSyncMode _syncMode = RoomSyncMode.StateSync;
+        private string _gameSceneType = "Game";
+        private string _version = string.Empty;
+        private bool _heartbeatWarningLogged;
         private bool _initialized;
 
         /// <summary>本 Scene 最多同时承载的房间数。状态同步（一 Scene 一局）建议设 1；帧同步（一 Scene 多局）按压测设上限。</summary>
@@ -75,21 +81,33 @@ namespace RoomKit.Fantasy
         /// <param name="tickets">与 Game Scene 共享密钥的票据编解码器。</param>
         /// <param name="maxRooms">本 Scene 最多同时承载的房间数。</param>
         /// <param name="tickGranularityMs">Tick 定时器粒度（毫秒）；实际 delta 按真实经过时间计算。</param>
-        public void Initialize(Scene scene, IRoomGameFactory factory, RoomTicketCodec tickets, int maxRooms = int.MaxValue, int tickGranularityMs = 10)
+        /// <param name="syncMode">本 Scene 上报给 Game 的同步模式（见 README 约定：状态同步一 Scene 一局，帧同步一 Scene 多局）。</param>
+        /// <param name="gameSceneType">Game Scene 的 Scene type，用于启动注册与心跳续约，默认 "Game"。</param>
+        /// <param name="heartbeatIntervalMs">心跳间隔（毫秒），默认 3000；Game 默认租约 10 秒，断线 15 秒内自动摘除。</param>
+        /// <param name="version">随心跳上报的业务版本号/构建串（用于诊断与观测）。</param>
+        public void Initialize(Scene scene, IRoomGameFactory factory, RoomTicketCodec tickets, int maxRooms = 1, int tickGranularityMs = 10,
+            RoomSyncMode syncMode = RoomSyncMode.StateSync, string gameSceneType = "Game", int heartbeatIntervalMs = 3000, string version = "")
         {
             if (_initialized) throw new InvalidOperationException("FantasyRoomHost 已经初始化");
             if (scene == null) throw new ArgumentNullException(nameof(scene));
             if (factory == null) throw new ArgumentNullException(nameof(factory));
             if (tickets == null) throw new ArgumentNullException(nameof(tickets));
-            if (maxRooms <= 0) throw new ArgumentOutOfRangeException(nameof(maxRooms));
+            if (maxRooms <= 0 || maxRooms > 4096) throw new ArgumentOutOfRangeException(nameof(maxRooms));
             if (tickGranularityMs <= 0) throw new ArgumentOutOfRangeException(nameof(tickGranularityMs));
+            if (heartbeatIntervalMs <= 0) throw new ArgumentOutOfRangeException(nameof(heartbeatIntervalMs));
 
             _scene = scene;
             _factory = factory;
             _tickets = tickets;
             MaxRooms = maxRooms;
+            _syncMode = syncMode;
+            _gameSceneType = string.IsNullOrEmpty(gameSceneType) ? "Game" : gameSceneType;
+            _heartbeatIntervalMs = heartbeatIntervalMs;
+            _version = version ?? string.Empty;
             _timerId = scene.TimerScheduler.RepeatedTimer(tickGranularityMs, Tick);
+            _heartbeatTimerId = scene.TimerScheduler.RepeatedTimer(heartbeatIntervalMs, SendHeartbeat);
             _initialized = true;
+            SendHeartbeat();
         }
 
         /// <summary>停掉定时器并结束所有房间（SceneLifecycle.OnDestroy / Scene 销毁时调用，可重复调用）。</summary>
@@ -103,6 +121,13 @@ namespace RoomKit.Fantasy
                 var timerId = _timerId;
                 _scene.TimerScheduler.Remove(ref timerId);
                 _timerId = 0;
+            }
+
+            if (_scene != null && _heartbeatTimerId != 0)
+            {
+                var heartbeatTimerId = _heartbeatTimerId;
+                _scene.TimerScheduler.Remove(ref heartbeatTimerId);
+                _heartbeatTimerId = 0;
             }
 
             if (_instances.Count == 0) return;
@@ -122,6 +147,68 @@ namespace RoomKit.Fantasy
 
             _rooms.Clear();
             _instances.Clear();
+        }
+
+        // ---------------- 容量上报 / 心跳 ----------------
+
+        private void SendHeartbeat()
+        {
+            if (!_initialized || _scene == null || _scene.IsDisposed) return;
+            SendHeartbeatAsync().Coroutine();
+        }
+
+        private async FTask SendHeartbeatAsync()
+        {
+            try
+            {
+                var gameScenes = Config.Server.GetSceneBySceneType(_gameSceneType);
+
+                if (gameScenes == null || gameScenes.Count == 0)
+                {
+                    if (!_heartbeatWarningLogged)
+                    {
+                        _heartbeatWarningLogged = true;
+                        Log.Warning($"[RoomKit] 未找到 Game Scene（type={_gameSceneType}），Room Scene 心跳未启动 scene={_scene.SceneConfigId}");
+                    }
+
+                    return;
+                }
+
+                for (var i = 0; i < gameScenes.Count; i++)
+                {
+                    var gameScene = gameScenes[i];
+                    if (gameScene == null || gameScene.Id == _scene.SceneConfigId) continue;
+
+                    try
+                    {
+                        var request = new R2G_RoomSceneHeartbeatRequest
+                        {
+                            SceneId = _scene.SceneConfigId,
+                            SceneType = _scene.SceneType,
+                            SyncMode = (int)_syncMode,
+                            Capacity = MaxRooms,
+                            ActiveRooms = _rooms.Count,
+                            Version = _version,
+                        };
+                        var result = await _scene.PeerMessenger.Call(gameScene.PeerId, request);
+                        var code = result.ErrorCode;
+                        if (result is IDisposable disposable) disposable.Dispose();
+
+                        if (code != 0 && code != RoomErrorCode.RoomUnavailable)
+                        {
+                            Log.Warning($"[RoomKit] Room Scene 心跳被拒绝 scene={_scene.SceneConfigId} game={gameScene.Id} code={code}");
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Warning($"[RoomKit] Room Scene 心跳失败 scene={_scene.SceneConfigId} game={gameScene.Id}: {e.Message}");
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"[RoomKit] Room Scene 心跳异常 scene={_scene.SceneConfigId}: {e.Message}");
+            }
         }
 
         // ---------------- 内网：Game → Room ----------------

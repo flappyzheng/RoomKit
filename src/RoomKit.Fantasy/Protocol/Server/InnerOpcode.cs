@@ -11,11 +11,15 @@ namespace Fantasy
 
         public const uint G2R_RoomClosedResponse = 2172659473;
 
+        public const uint G2R_RoomSceneHeartbeatResponse = 2172659476;
+
         public const uint R2G_CloseRoomResponse = 2172659474;
 
         public const uint R2G_CreateRoomResponse = 2172659475;
 
         public const uint R2G_RoomClosedRequest = 2164270867;
+
+        public const uint R2G_RoomSceneHeartbeatRequest = 2164270868;
 
     }
 }

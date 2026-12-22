@@ -38,6 +38,26 @@ message G2R_RoomClosedResponse // IPeerResponse
 {
 }
 
+// Room Scene → Game：启动注册 / 周期心跳（携带容量摘要，Game 据此维护租约与动态槽位）
+message R2G_RoomSceneHeartbeatRequest // IPeerRequest,G2R_RoomSceneHeartbeatResponse
+{
+	uint32 SceneId = 1;
+	string SceneType = 2;
+	// RoomKit.RoomSyncMode：0 = StateSync，1 = FrameSync
+	int32 SyncMode = 3;
+	// 本 Scene 最多承载房间数（状态同步通常 1；帧同步按单 Scene 上限）
+	int32 Capacity = 4;
+	// 当前正在运行的房间数
+	int32 ActiveRooms = 5;
+	// 业务版本号/构建串（用于诊断与灰度观测）
+	string Version = 6;
+}
+
+message G2R_RoomSceneHeartbeatResponse // IPeerResponse
+{
+}
+
+
 // Game → Room Scene：强制关闭房间（排空 / 异常回收）
 message G2R_CloseRoomRequest // IPeerRequest,R2G_CloseRoomResponse
 {

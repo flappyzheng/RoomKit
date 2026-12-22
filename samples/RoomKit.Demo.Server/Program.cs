@@ -88,7 +88,8 @@ namespace RoomKit.Demo.Server
         protected override async FTask OnCreate(Scene scene)
         {
             var host = scene.GetOrAddComponent<FantasyRoomHost>();
-            host.Initialize(scene, new DemoRoomFactory(), DemoShared.Tickets, maxRooms: 1, tickGranularityMs: 10);
+            host.Initialize(scene, new DemoRoomFactory(), DemoShared.Tickets, maxRooms: 1, tickGranularityMs: 10,
+                syncMode: RoomSyncMode.StateSync, gameSceneType: "Game", heartbeatIntervalMs: 3000, version: "demo-1");
             Log.Info("[Demo] Room Scene ready sceneId=" + scene.SceneConfigId);
             await FTask.CompletedTask;
         }
