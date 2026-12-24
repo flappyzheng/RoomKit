@@ -103,8 +103,25 @@ public class RoomSceneHealthTests
         Assert.Throws<ArgumentException>(() =>
             table.Heartbeat(new RoomSceneReport { SceneId = 1, SceneType = "", Capacity = 1 }, 0, 1000, out _, out _));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            table.Heartbeat(Report(1, capacity: 0), 0, 1000, out _, out _));
+            table.Heartbeat(Report(1, capacity: -1), 0, 1000, out _, out _));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             table.Heartbeat(Report(1), 0, 0, out _, out _));
+    }
+
+    [Fact]
+    public void CapacityZero_MeansDraining_AndRecoversWhenCapacityReturns()
+    {
+        var table = new RoomSceneHealthTable();
+        var lease = table.Heartbeat(Report(1, capacity: 1), 1000, 10_000, out _, out _);
+        Assert.False(lease.Draining);
+
+        var draining = table.Heartbeat(Report(1, capacity: 0, activeRooms: 1), 2000, 10_000, out _, out _);
+        Assert.True(draining.Draining);
+        Assert.Equal(0, draining.Capacity);
+        Assert.Equal(12_000, draining.LeaseExpiresAtMs);
+
+        var resumed = table.Heartbeat(Report(1, capacity: 1), 3000, 10_000, out _, out _);
+        Assert.False(resumed.Draining);
+        Assert.Equal(1, resumed.Capacity);
     }
 }

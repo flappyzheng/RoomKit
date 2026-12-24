@@ -37,11 +37,19 @@ namespace RoomKit.Fantasy
     /// </summary>
     public sealed class FantasyRoomHost : Entity
     {
+        private sealed class Participant
+        {
+            public long PlayerId;
+            public int Seat;
+            public int ConnId;
+        }
+
         private sealed class RoomInstance
         {
             public RoomRuntime Runtime = null!;
             public readonly Dictionary<int, Session> Sessions = new Dictionary<int, Session>();
-            public readonly HashSet<long> Players = new HashSet<long>();
+            public readonly Dictionary<int, Participant> ByConn = new Dictionary<int, Participant>();
+            public readonly Dictionary<long, Participant> ByPlayer = new Dictionary<long, Participant>();
             public long LastTickMs;
             public int FromSceneId;
         }
@@ -61,9 +69,13 @@ namespace RoomKit.Fantasy
         private string _version = string.Empty;
         private bool _heartbeatWarningLogged;
         private bool _initialized;
+        private bool _draining;
 
         /// <summary>本 Scene 最多同时承载的房间数。状态同步（一 Scene 一局）建议设 1；帧同步（一 Scene 多局）按压测设上限。</summary>
         public int MaxRooms { get; set; } = int.MaxValue;
+
+        /// <summary>是否已进入优雅排空（心跳上报容量 0，不再接新局，在途房间继续运行）。</summary>
+        public bool IsDraining => _draining;
 
         /// <summary>房间结束通知后延迟多久关闭客户端 Session（毫秒），默认 1000，让 R2C_RoomClosed 有机会送达。</summary>
         public int CloseSessionDelayMs { get; set; } = 1000;
@@ -107,6 +119,18 @@ namespace RoomKit.Fantasy
             _timerId = scene.TimerScheduler.RepeatedTimer(tickGranularityMs, Tick);
             _heartbeatTimerId = scene.TimerScheduler.RepeatedTimer(heartbeatIntervalMs, SendHeartbeat);
             _initialized = true;
+            SendHeartbeat();
+        }
+
+        /// <summary>
+        /// 进入优雅排空：立即心跳上报容量 0（Game 摘除槽位、不再分配新局），在途房间继续运行，
+        /// 等 ActiveRoomCount 归零后由宿主退出（配合 Shutdown 关停）。
+        /// </summary>
+        public void BeginDrain()
+        {
+            if (!_initialized || _draining) return;
+            _draining = true;
+            Log.Info($"[RoomKit] Room Scene 进入排空 scene={_scene?.SceneConfigId} activeRooms={_rooms.Count}");
             SendHeartbeat();
         }
 
@@ -186,7 +210,8 @@ namespace RoomKit.Fantasy
                             SceneId = _scene.SceneConfigId,
                             SceneType = _scene.SceneType,
                             SyncMode = (int)_syncMode,
-                            Capacity = MaxRooms,
+                            // 排空时上报容量 0：Game 侧摘除槽位，不再分配新局；在途房间继续跑完
+                            Capacity = _draining ? 0 : MaxRooms,
                             ActiveRooms = _rooms.Count,
                             Version = _version,
                         };
@@ -225,6 +250,7 @@ namespace RoomKit.Fantasy
             int fromSceneId)
         {
             if (!_initialized) return RoomErrorCode.RoomUnavailable;
+            if (_draining) return RoomErrorCode.RoomUnavailable;
             if (string.IsNullOrEmpty(roomId)) return RoomErrorCode.InvalidRequest;
             if (_rooms.ContainsKey(roomId)) return RoomErrorCode.RoomAlreadyExists;
             if (_rooms.Count >= MaxRooms) return RoomErrorCode.RoomFull;
@@ -342,35 +368,93 @@ namespace RoomKit.Fantasy
                 return RoomErrorCode.RoomNotFound;
             }
 
-            if (runtime.Info.MaxPlayers > 0 && instance.Sessions.Count >= runtime.Info.MaxPlayers)
+            // 同一玩家再次带同票据加入 = 断线重连：摘掉旧连接、换绑新连接，不重复占位
+            var oldConnId = 0;
+            if (instance.ByPlayer.TryGetValue(claims.PlayerId, out var existing))
+            {
+                oldConnId = existing.ConnId;
+                if (instance.Sessions.TryGetValue(oldConnId, out var oldSession))
+                {
+                    instance.Sessions.Remove(oldConnId);
+                    try
+                    {
+                        if (!oldSession.IsDisposed) oldSession.Dispose();
+                    }
+                    catch (Exception)
+                    {
+                        // 旧连接关闭失败不影响新连接接管
+                    }
+                }
+
+                instance.ByConn.Remove(oldConnId);
+                instance.ByPlayer.Remove(claims.PlayerId);
+                try
+                {
+                    runtime.DetachClient(oldConnId);
+                }
+                catch (Exception)
+                {
+                    // ignore
+                }
+            }
+            else if (runtime.Info.MaxPlayers > 0 && instance.ByPlayer.Count >= runtime.Info.MaxPlayers)
             {
                 return RoomErrorCode.RoomFull;
             }
 
-            if (!instance.Players.Add(claims.PlayerId))
-            {
-                return RoomErrorCode.DuplicateJoin;
-            }
-
-            int connId;
+            int connId = 0;
             try
             {
-                connId = runtime.AttachClient(new FantasyRoomSessionChannel(session), session.PeerId);
+                connId = runtime.AttachClient(new FantasyRoomSessionChannel(session), claims.PlayerId);
                 var component = session.AddComponent<RoomSessionComponent>();
                 component.RoomId = claims.RoomId;
                 component.ConnId = connId;
                 component.PlayerId = claims.PlayerId;
                 instance.Sessions[connId] = session;
+                var participant = new Participant { PlayerId = claims.PlayerId, Seat = claims.Seat, ConnId = connId };
+                instance.ByConn[connId] = participant;
+                instance.ByPlayer[claims.PlayerId] = participant;
             }
             catch (Exception e)
             {
-                instance.Players.Remove(claims.PlayerId);
+                if (connId > 0)
+                {
+                    instance.ByConn.Remove(connId);
+                    instance.Sessions.Remove(connId);
+                }
+
+                if (instance.ByPlayer.TryGetValue(claims.PlayerId, out var added) && added.ConnId == connId)
+                {
+                    instance.ByPlayer.Remove(claims.PlayerId);
+                }
+
                 Log.Error("[RoomKit] 附着连接失败 room=" + claims.RoomId + ": " + e.Message);
                 return RoomErrorCode.RoomUnavailable;
             }
 
             tickMs = runtime.Info.TickMs;
+            NotifyPlayerJoined(instance, claims.PlayerId, claims.Seat, connId, oldConnId);
             return RoomErrorCode.Success;
+        }
+
+        private void NotifyPlayerJoined(RoomInstance instance, long playerId, int seat, int connId, int oldConnId)
+        {
+            if (instance.Runtime.Game is not IRoomGameSession hooks) return;
+            try
+            {
+                if (oldConnId > 0)
+                {
+                    hooks.OnPlayerReconnected(instance.Runtime, oldConnId, connId, playerId, seat);
+                }
+                else
+                {
+                    hooks.OnPlayerJoined(instance.Runtime, connId, playerId, seat);
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Error("[RoomKit] 玩家入房回调异常 room=" + instance.Runtime.Info.RoomId + ": " + e.Message);
+            }
         }
 
         /// <summary>C2R_RoomFrame：收到客户端一条 NetSync 帧（入队，下一次 Tick 派发）。</summary>
@@ -389,9 +473,29 @@ namespace RoomKit.Fantasy
             if (string.IsNullOrEmpty(roomId)) return;
             if (!_rooms.TryGetValue(roomId, out var instance)) return;
 
+            // 重连时旧连接已从映射里摘掉：它的 DestroySystem 晚到时不应对新连接重复摘除
+            if (!instance.ByConn.TryGetValue(connId, out var participant)) return;
+
+            instance.ByConn.Remove(connId);
             instance.Sessions.Remove(connId);
-            instance.Players.Remove(playerId);
+            if (instance.ByPlayer.TryGetValue(participant.PlayerId, out var current) && current.ConnId == connId)
+            {
+                instance.ByPlayer.Remove(participant.PlayerId);
+            }
+
             instance.Runtime.DetachClient(connId);
+
+            if (instance.Runtime.Game is IRoomGameSession hooks)
+            {
+                try
+                {
+                    hooks.OnPlayerLeft(instance.Runtime, connId, participant.PlayerId);
+                }
+                catch (Exception e)
+                {
+                    Log.Error("[RoomKit] 玩家离房回调异常 room=" + roomId + ": " + e.Message);
+                }
+            }
         }
 
         // ---------------- Tick ----------------
@@ -444,7 +548,8 @@ namespace RoomKit.Fantasy
 
             var sessions = new List<Session>(instance.Sessions.Values);
             instance.Sessions.Clear();
-            instance.Players.Clear();
+            instance.ByConn.Clear();
+            instance.ByPlayer.Clear();
 
             for (var i = 0; i < sessions.Count; i++)
             {

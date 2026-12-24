@@ -90,7 +90,6 @@ namespace RoomKit.Fantasy
         private readonly RoomDirectory _directory = new RoomDirectory();
         private readonly RoomSceneHealthTable _sceneHealth = new RoomSceneHealthTable();
         private readonly Dictionary<uint, UInt128> _scenePeerIds = new Dictionary<uint, UInt128>();
-        private Scene _gameScene = null!;
         private RoomTicketCodec _tickets = null!;
         private long _ticketTtlMs = 300_000;
         private long _reserveTtlMs = 10_000;
@@ -134,7 +133,6 @@ namespace RoomKit.Fantasy
             if (sceneLeaseTtlMs <= 0) throw new ArgumentOutOfRangeException(nameof(sceneLeaseTtlMs));
             if (sweepIntervalMs <= 0) throw new ArgumentOutOfRangeException(nameof(sweepIntervalMs));
 
-            _gameScene = gameScene;
             _tickets = tickets;
             _ticketTtlMs = ticketTtlMs;
             _reserveTtlMs = reserveTtlMs;
@@ -146,11 +144,11 @@ namespace RoomKit.Fantasy
         /// <summary>停掉巡检定时器（Scene 销毁 / 测试清理时调用，可重复调用）。</summary>
         public void Shutdown()
         {
-            if (_sweepTimerId != 0 && _gameScene != null)
+            if (_sweepTimerId != 0 && Scene != null)
             {
                 var timerId = _sweepTimerId;
                 _sweepTimerId = 0;
-                _gameScene.TimerScheduler.Remove(ref timerId);
+                Scene.TimerScheduler.Remove(ref timerId);
             }
 
             _initialized = false;
@@ -160,7 +158,7 @@ namespace RoomKit.Fantasy
         /// 把一个 Room Scene 登记成槽位：
         /// 状态同步（一 Scene 一局）capacity 传 1；帧同步（一 Scene 多局）按单 Scene 压测上限传 N。
         /// </summary>
-        public void RegisterScene(SceneConfig scene, RoomSyncMode mode, int capacity = 1)
+        public void RegisterScene(SceneConfig scene, RoomSyncMode mode, int capacity = 1, string version = "")
         {
             EnsureInitialized();
             if (scene == null) throw new ArgumentNullException(nameof(scene));
@@ -185,24 +183,27 @@ namespace RoomKit.Fantasy
                     Port = scene.OuterPort,
                     Protocol = protocol,
                     SyncMode = mode,
+                    Version = version ?? string.Empty,
                 });
             }
         }
 
         /// <summary>按 Scene type 把所有配了 outer 的 Scene 登记成槽位。</summary>
-        public void RegisterScenes(string sceneType, RoomSyncMode mode, int capacityPerScene = 1)
+        public void RegisterScenes(string sceneType, RoomSyncMode mode, int capacityPerScene = 1, string version = "")
         {
             EnsureInitialized();
             Guard(sceneType);
             var scenes = Config.Server.GetSceneBySceneType(sceneType);
             if (scenes == null) return;
-            for (var i = 0; i < scenes.Count; i++) RegisterScene(scenes[i], mode, capacityPerScene);
+            for (var i = 0; i < scenes.Count; i++) RegisterScene(scenes[i], mode, capacityPerScene, version);
         }
 
         /// <summary>
         /// 分配一局：选空槽 → Room Scene 开局 → 签发每人一张票据。
         /// 失败时槽位会被释放（Scene 断开则整体 Faulted），不会泄漏。
         /// </summary>
+        /// <param name="requiredVersion">非空时只分配心跳上报 Version 完全一致的槽位（业务发布清单严格匹配）。</param>
+        /// <param name="slotFilter">可选槽位过滤（业务按版本/自定义属性挑选，两者同时生效）。</param>
         public async FTask<RoomAllocationResult> AllocateAsync(
             RoomSyncMode mode,
             string roomId,
@@ -211,7 +212,9 @@ namespace RoomKit.Fantasy
             int tickMs = 50,
             byte[]? startPayload = null,
             int maxPlayers = 0,
-            long nowMs = 0)
+            long nowMs = 0,
+            string? requiredVersion = null,
+            Func<RoomSlot, bool>? slotFilter = null)
         {
             EnsureInitialized();
             if (string.IsNullOrEmpty(roomId)) return RoomAllocationResult.Fail(RoomErrorCode.InvalidRequest, "RoomId 不能为空");
@@ -221,7 +224,18 @@ namespace RoomKit.Fantasy
             var now = nowMs > 0 ? nowMs : Environment.TickCount64;
             _directory.ReclaimExpired(now);
 
-            if (!_directory.TryAcquire(mode, roomId, now, _reserveTtlMs, out var lease))
+            Func<RoomSlot, bool>? filter = null;
+            if (!string.IsNullOrEmpty(requiredVersion) || slotFilter != null)
+            {
+                var version = requiredVersion ?? string.Empty;
+                filter = slot =>
+                {
+                    if (requiredVersion != null && !string.Equals(slot.Version, version, StringComparison.Ordinal)) return false;
+                    return slotFilter == null || slotFilter(slot);
+                };
+            }
+
+            if (!_directory.TryAcquire(mode, roomId, now, _reserveTtlMs, out var lease, filter))
             {
                 return RoomAllocationResult.Fail(RoomErrorCode.NoCapacity, "没有空闲房间槽位");
             }
@@ -240,14 +254,21 @@ namespace RoomKit.Fantasy
                 Seed = seed,
                 StartPayload = startPayload,
                 MaxPlayers = maxPlayers > 0 ? maxPlayers : playerIds.Count,
-                FromSceneId = (int)_gameScene.SceneConfigId,
+                FromSceneId = (int)(Scene?.SceneConfigId ?? 0),
             };
             for (var i = 0; i < playerIds.Count; i++) request.PlayerIds.Add(playerIds[i]);
+
+            var scene = Scene;
+            if (scene == null)
+            {
+                _directory.Release(roomId, now, out _);
+                return RoomAllocationResult.Fail(RoomErrorCode.SceneUnreachable, "Game Scene 不可用");
+            }
 
             IPeerResponse result;
             try
             {
-                result = await _gameScene.PeerMessenger.Call(scenePeerId, request);
+                result = await scene.PeerMessenger.Call(scenePeerId, request);
             }
             catch (PeerDisconnectedException e)
             {
@@ -339,7 +360,8 @@ namespace RoomKit.Fantasy
             try
             {
                 var request = new G2R_CloseRoomRequest { RoomId = roomId, Reason = (int)reason };
-                var result = await _gameScene.PeerMessenger.Call(scenePeerId, request);
+                if (Scene == null) return RoomErrorCode.SceneUnreachable;
+                var result = await Scene.PeerMessenger.Call(scenePeerId, request);
                 var code = result.ErrorCode;
                 if (result is IDisposable disposable) disposable.Dispose();
                 return code;
@@ -368,7 +390,7 @@ namespace RoomKit.Fantasy
         public uint HandleSceneHeartbeat(uint sceneId, string? sceneType, RoomSyncMode syncMode, int capacity, int activeRooms, string? version, long nowMs = 0)
         {
             if (!_initialized) return RoomErrorCode.RoomUnavailable;
-            if (sceneId == 0 || capacity <= 0 || capacity > 4096) return RoomErrorCode.InvalidRequest;
+            if (sceneId == 0 || capacity < 0 || capacity > 4096) return RoomErrorCode.InvalidRequest;
 
             if (!Config.Server.TryGetScene(sceneId, out var sceneConfig) || sceneConfig == null)
             {
@@ -409,7 +431,7 @@ namespace RoomKit.Fantasy
             }, now, _sceneLeaseTtlMs, out var isNew, out var recovered);
 
             _scenePeerIds[sceneId] = sceneConfig.PeerId;
-            ReconcileSceneSlots(sceneId, sceneType, syncMode, host, sceneConfig.OuterPort, protocol, capacity, recovered, now);
+            ReconcileSceneSlots(sceneId, sceneType, syncMode, host, sceneConfig.OuterPort, protocol, capacity, recovered, now, version ?? string.Empty);
 
             if (isNew || recovered)
             {
@@ -469,7 +491,7 @@ namespace RoomKit.Fantasy
 
         private void SweepExpiredTimer()
         {
-            if (!_initialized || _gameScene == null || _gameScene.IsDisposed) return;
+            if (!_initialized || Scene == null || Scene.IsDisposed) return;
             SweepExpired();
         }
 
@@ -489,7 +511,7 @@ namespace RoomKit.Fantasy
         }
 
         private void ReconcileSceneSlots(uint sceneId, string sceneType, RoomSyncMode syncMode, string host, int port,
-            RoomProtocol protocol, int capacity, bool recoverFaulted, long nowMs)
+            RoomProtocol protocol, int capacity, bool recoverFaulted, long nowMs, string version)
         {
             var existing = new List<RoomSlot>();
             var slots = _directory.Slots;
@@ -515,6 +537,12 @@ namespace RoomKit.Fantasy
 
             if (matches)
             {
+                // 版本串可能随发布升级变化：槽位结构不变时原地更新版本，不重建（避免打断在途对局）
+                for (var i = 0; i < existing.Count; i++)
+                {
+                    if (!string.Equals(existing[i].Version, version, StringComparison.Ordinal)) existing[i].Version = version;
+                }
+
                 if (recoverFaulted) _directory.RecoverScene(sceneId, nowMs);
                 return;
             }
@@ -528,6 +556,12 @@ namespace RoomKit.Fantasy
                 }
             }
 
+            if (capacity == 0)
+            {
+                Log.Info($"[RoomKit] Room Scene 进入排空/下线状态，槽位已摘除 scene={sceneId}");
+                return;
+            }
+
             for (var i = 0; i < capacity; i++)
             {
                 _directory.AddSlot(new RoomSlot
@@ -539,6 +573,7 @@ namespace RoomKit.Fantasy
                     Port = port,
                     Protocol = protocol,
                     SyncMode = syncMode,
+                    Version = version,
                 });
             }
         }

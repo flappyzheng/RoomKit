@@ -21,6 +21,27 @@ public class RoomDirectoryTests
     }
 
     [Fact]
+    public void TryAcquire_FilterSelectsMatchingVersionSlot()
+    {
+        var dir = new RoomDirectory();
+        var oldSlot = Slot("1", 1);
+        oldSlot.Version = "v1";
+        var newSlot = Slot("2", 2);
+        newSlot.Version = "v2";
+        dir.AddSlot(oldSlot);
+        dir.AddSlot(newSlot);
+
+        Assert.True(dir.TryAcquire(RoomSyncMode.StateSync, "room-new", 100, 1000, out var lease,
+            slot => slot.Version == "v2"));
+        Assert.Equal("2", lease.SlotId);
+
+        // 只剩 v1 槽位：按 v2 过滤分配失败，且不占用槽位
+        Assert.False(dir.TryAcquire(RoomSyncMode.StateSync, "room-new2", 101, 1000, out _,
+            slot => slot.Version == "v2"));
+        Assert.Equal(RoomSlotState.Idle, dir.Slots[0].State);
+    }
+
+    [Fact]
     public void AcquireConfirmRelease_Lifecycle()
     {
         var dir = new RoomDirectory();

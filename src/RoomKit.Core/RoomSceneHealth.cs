@@ -37,6 +37,9 @@ namespace RoomKit
 
         public string Version { get; internal set; } = string.Empty;
 
+        /// <summary>Scene 主动上报容量 0（排空/下线中）：不再分配新房间，心跳继续续约等待在途房间结束。</summary>
+        public bool Draining => Capacity <= 0;
+
         public long RegisteredAtMs { get; internal set; }
 
         public long LastHeartbeatMs { get; internal set; }
@@ -75,7 +78,7 @@ namespace RoomKit
             if (report == null) throw new ArgumentNullException(nameof(report));
             if (report.SceneId == 0) throw new ArgumentOutOfRangeException(nameof(report), "SceneId 不能为 0");
             Guard.NotEmpty(report.SceneType, nameof(report.SceneType));
-            if (report.Capacity <= 0) throw new ArgumentOutOfRangeException(nameof(report), "Capacity 必须大于 0");
+            if (report.Capacity < 0) throw new ArgumentOutOfRangeException(nameof(report), "Capacity 不能小于 0");
             if (report.ActiveRooms < 0) throw new ArgumentOutOfRangeException(nameof(report), "ActiveRooms 不能小于 0");
             if (leaseTtlMs <= 0) throw new ArgumentOutOfRangeException(nameof(leaseTtlMs));
 

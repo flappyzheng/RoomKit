@@ -42,6 +42,9 @@ namespace RoomKit
 
         public RoomSyncMode SyncMode { get; set; }
 
+        /// <summary>Room Scene 心跳上报的业务版本串（如发布清单 app|protocol|ruleset|configHash|syncMode），用于按版本分配。</summary>
+        public string Version { get; set; } = string.Empty;
+
         public RoomSlotState State { get; internal set; } = RoomSlotState.Idle;
 
         /// <summary>当前占用/保留的 RoomId；空闲时为空字符串。</summary>
@@ -134,7 +137,8 @@ namespace RoomKit
         /// 取一个空闲槽位并置为 Reserved。
         /// 同一 RoomId 已被占用、无可用槽位、参数非法时返回 false（参数为 null/空会抛 ArgumentException）。
         /// </summary>
-        public bool TryAcquire(RoomSyncMode mode, string roomId, long nowMs, long reserveTtlMs, out RoomLease lease)
+        public bool TryAcquire(RoomSyncMode mode, string roomId, long nowMs, long reserveTtlMs, out RoomLease lease,
+            Func<RoomSlot, bool>? slotFilter = null)
         {
             lease = null!;
             Guard.NotEmpty(roomId, nameof(roomId));
@@ -147,6 +151,7 @@ namespace RoomKit
                 var index = (_roundRobin + i) % _slots.Count;
                 var slot = _slots[index];
                 if (slot.SyncMode != mode || slot.State != RoomSlotState.Idle) continue;
+                if (slotFilter != null && !slotFilter(slot)) continue;
 
                 slot.State = RoomSlotState.Reserved;
                 slot.CurrentRoomId = roomId;

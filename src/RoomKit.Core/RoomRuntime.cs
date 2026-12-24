@@ -65,6 +65,28 @@ namespace RoomKit
     }
 
     /// <summary>
+    /// 可选：World.Tick 之后执行的后置钩子。用于网络层收包/同步检查之后的业务推进
+    /// （例如帧同步转发器在主循环末尾 Tick）。
+    /// </summary>
+    public interface IRoomGamePostTick
+    {
+        void OnRoomPostTick(RoomRuntime room, double deltaSeconds);
+    }
+
+    /// <summary>
+    /// 可选：玩家连接生命周期钩子（验票入房 / 断线重连 / 连接断开）。
+    /// connId 为 NetSync 连接号；断线重连成功时玩家身份不变、connId 更新。
+    /// </summary>
+    public interface IRoomGameSession
+    {
+        void OnPlayerJoined(RoomRuntime room, int connId, long playerId, int seat);
+
+        void OnPlayerReconnected(RoomRuntime room, int oldConnId, int newConnId, long playerId, int seat);
+
+        void OnPlayerLeft(RoomRuntime room, int connId, long playerId);
+    }
+
+    /// <summary>
     /// 一局房间的运行时：NetSync NetWorld + ChannelNetTransport + Tick 驱动。
     /// 本身不依赖任何服务器框架；Fantasy 宿主负责把 Session 字节送进 AttachClient/Receive。
     /// </summary>
@@ -155,6 +177,12 @@ namespace RoomKit
 
             if (!IsRunning || IsEnded) return;
             World.Tick(deltaSeconds);
+
+            if (!IsRunning || IsEnded) return;
+            if (Game is IRoomGamePostTick postTick)
+            {
+                postTick.OnRoomPostTick(this, deltaSeconds);
+            }
         }
 
         /// <summary>结束房间（幂等）：通知业务 → 停止 NetSync 世界 → 触发 Ended。</summary>

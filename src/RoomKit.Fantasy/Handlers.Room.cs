@@ -5,10 +5,11 @@ using Fantasy.Tasks;
 
 namespace RoomKit.Fantasy
 {
+    // 房间 Scene（Room）侧的外网/内网处理器。
+    //
     // 约定：
     // - Room Scene 的 type 为 "Room"，承载 NetSync 房间（外网帧 + 内网开局/关闭）；
-    // - Game Scene 的 type 为 "Game"（或任意 type），挂 FantasyRoomDirectory；R2G_RoomClosedRequest 的处理器
-    //   用不带参数的 [Message] 注册到所有 Scene，因此不强依赖 Game 的 type 叫什么。
+    // - Game Scene 的 type 为 "Game"（或任意 type），挂 FantasyRoomDirectory。
     //
     // 注意：处理器必须直接继承 Fantasy 的处理器基类（中间不能夹自定义基类），否则源码生成器不注册。
 
@@ -80,40 +81,6 @@ namespace RoomKit.Fantasy
             response.ErrorCode = host == null
                 ? RoomErrorCode.RoomUnavailable
                 : host.CloseRoom(request.RoomId, (RoomEndReason)request.Reason);
-            await FTask.CompletedTask;
-        }
-    }
-
-    /// <summary>Room → Game：Room Scene 启动注册 / 周期心跳，Game 维护租约与动态槽位。</summary>
-    [Message]
-    public sealed class R2G_RoomSceneHeartbeatRequestHandler : PeerRPC<Scene, R2G_RoomSceneHeartbeatRequest, G2R_RoomSceneHeartbeatResponse>
-    {
-        protected override async FTask Run(Scene scene, R2G_RoomSceneHeartbeatRequest request, G2R_RoomSceneHeartbeatResponse response, Action reply)
-        {
-            var directory = scene.GetComponent<FantasyRoomDirectory>();
-            response.ErrorCode = directory == null
-                ? RoomErrorCode.RoomUnavailable
-                : directory.HandleSceneHeartbeat(
-                    request.SceneId,
-                    request.SceneType,
-                    (RoomSyncMode)request.SyncMode,
-                    request.Capacity,
-                    request.ActiveRooms,
-                    request.Version);
-            await FTask.CompletedTask;
-        }
-    }
-
-    /// <summary>Room → Game：房间结束，回收槽位（注册到所有 Scene，按所在 Scene 上的 FantasyRoomDirectory 处理）。</summary>
-    [Message]
-    public sealed class R2G_RoomClosedRequestHandler : PeerRPC<Scene, R2G_RoomClosedRequest, G2R_RoomClosedResponse>
-    {
-        protected override async FTask Run(Scene scene, R2G_RoomClosedRequest request, G2R_RoomClosedResponse response, Action reply)
-        {
-            scene.GetComponent<FantasyRoomDirectory>()?.HandleRoomClosed(
-                request.RoomId,
-                (RoomEndReason)request.Reason,
-                request.ResultPayload);
             await FTask.CompletedTask;
         }
     }
