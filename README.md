@@ -378,3 +378,12 @@ dotnet run --project samples/RoomKit.Demo.Client -c Release
 
 - [Net-Sync](https://github.com/flappyzheng/Net-Sync)（`external/NetSync` submodule）
 - [Fantasy-Next](https://github.com/qq362946/Fantasy)（NuGet `Fantasy-Next.Server` / `Fantasy-Next.DotNet` 1.0.5）
+
+## Unity 客户端包（`UnityClient/`）
+
+仓库根目录本身不是 UPM 包；供 Unity 工程复用的客户端适配放在 `UnityClient/`（UPM 包 `com.roomkit.framework`）：
+
+- `Runtime/RoomKitRoomClient.cs`：`RoomKitRoomClient` / `IRoomProtocolAdapter` / `RoomJoinResult`，封装「Session.Connect → 验票进房 → 断线重连 / 结束清理」通用流程，协议通过 `IRoomProtocolAdapter` 由使用方注入（不依赖任何游戏的生成协议类型）；
+- `Runtime/FantasyRoomNetTransport.cs`：`INetTransport` 实现，把 Room Scene 字节帧桥接成 NetSync 帧传输，发送端通过 `AttachSender` 注入；
+- asmdef：`RoomKit.UnityClient`，引用 `NetSync` 与 `Fantasy-Next.Unity`；
+- 接入：在 Unity 工程 `Packages/manifest.json` 添加 `"com.roomkit.framework": "file:../RoomKit/UnityClient"`（按实际相对路径），业务侧只需实现一个 `IRoomProtocolAdapter`（调用生成的 `C2R_JoinRoomRequest` / `C2R_RoomFrame` / 订阅 `R2C_RoomFrame` / `R2C_RoomClosed`）即可，例如 RollsRoyce 的 `BattleRoomKitClient.cs` 只保留约 100 行协议胶水。

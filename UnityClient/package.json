@@ -1,0 +1,16 @@
+{
+  "name": "com.roomkit.framework",
+  "version": "1.0.0",
+  "displayName": "RoomKit",
+  "description": "Fantasy-Next + NetSync room management & Unity client transport adapter (Frames over Room Scene).",
+  "unity": "2021.3",
+  "keywords": [
+    "room",
+    "fantasy",
+    "netsync",
+    "transport"
+  ],
+  "author": {
+    "name": "RoomKit"
+  }
+}

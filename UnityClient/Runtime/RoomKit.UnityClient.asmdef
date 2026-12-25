@@ -1,0 +1,17 @@
+{
+    "name": "RoomKit.UnityClient",
+    "rootNamespace": "RoomKit.Unity",
+    "references": [
+        "NetSync",
+        "Fantasy-Next.Unity"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
